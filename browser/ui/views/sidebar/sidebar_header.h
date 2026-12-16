@@ -14,6 +14,7 @@
 #include "base/callback_list.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/timer/timer.h"
 #include "chrome/browser/command_observer.h"
 #include "chrome/browser/ui/content_settings/content_setting_image_view_delegate.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
@@ -375,6 +376,8 @@ class SidebarHeader : public VerticalTabStripTopContainer,
   // icons that show.
   void UpdatePillInsets();
   void OnPillPressed();
+  // Briefly swaps Copy Link's icon to a check after copying the URL.
+  void SetCopyLinkCopied(bool copied);
   void OnSiteInfoPressed();
   void OnReaderPressed();
   void OnTranslatePressed();
@@ -408,6 +411,8 @@ class SidebarHeader : public VerticalTabStripTopContainer,
   // At the pill's right end: copies the page's address (#35).
   raw_ptr<views::ImageButton> copy_link_ = nullptr;
   bool show_copy_link_ = false;
+  bool copy_link_copied_ = false;
+  base::OneShotTimer copy_link_reset_timer_;
   // Before Copy Link: Compass Shield, the ad blocker's, and its width when
   // the layout last made room for it.
   raw_ptr<CompassShieldButton> shield_ = nullptr;

@@ -194,6 +194,28 @@ SkColor GetPillWash(const ui::ColorProvider* provider) {
              : SkColorSetA(SK_ColorBLACK, 0x0c);
 }
 
+SkColor GetPillWashForState(const ui::ColorProvider* provider,
+                            views::Button::ButtonState state) {
+  const bool dark =
+      color_utils::IsDark(provider->GetColor(ui::kColorFrameActive));
+  switch (state) {
+    case views::Button::STATE_HOVERED:
+      return dark ? SkColorSetA(SK_ColorWHITE, 0x1e)
+                  : SkColorSetA(SK_ColorBLACK, 0x14);
+    case views::Button::STATE_PRESSED:
+      return dark ? SkColorSetA(SK_ColorWHITE, 0x26)
+                  : SkColorSetA(SK_ColorBLACK, 0x1b);
+    default:
+      return GetPillWash(provider);
+  }
+}
+
+SkColor GetPillBorder(const ui::ColorProvider* provider) {
+  return color_utils::IsDark(provider->GetColor(ui::kColorFrameActive))
+             ? SkColorSetA(SK_ColorWHITE, 0x12)
+             : SkColorSetA(SK_ColorBLACK, 0x0a);
+}
+
 class PillBackground : public views::Background {
  public:
   void Paint(gfx::Canvas* canvas, views::View* view) const override {
@@ -201,11 +223,23 @@ class PillBackground : public views::Background {
     if (!provider) {
       return;
     }
+    const views::Button* button = views::Button::AsButton(view);
+    const views::Button::ButtonState state =
+        button ? button->GetState() : views::Button::STATE_NORMAL;
+    const gfx::RectF bounds(view->GetLocalBounds());
     cc::PaintFlags flags;
     flags.setAntiAlias(true);
-    flags.setColor(GetPillWash(provider));
-    canvas->DrawRoundRect(gfx::RectF(view->GetLocalBounds()),
-                          kHeaderCornerRadius, flags);
+    flags.setColor(GetPillWashForState(provider, state));
+    canvas->DrawRoundRect(bounds, kHeaderCornerRadius, flags);
+
+    gfx::RectF border_bounds = bounds;
+    border_bounds.Inset(0.5f);
+    cc::PaintFlags border;
+    border.setAntiAlias(true);
+    border.setStyle(cc::PaintFlags::kStroke_Style);
+    border.setStrokeWidth(1.f);
+    border.setColor(GetPillBorder(provider));
+    canvas->DrawRoundRect(border_bounds, kHeaderCornerRadius - 0.5f, border);
   }
 };
 
@@ -2123,6 +2157,7 @@ void SidebarHeader::UpdateForActiveTab() {
         views::IconColors(color, color));
   }
   UpdateContentSettingsIcons();
+  SetCopyLinkCopied(false);
   UpdateCopyLinkButton();
   UpdateShieldButton();
   UpdateReaderButton();
@@ -2254,8 +2289,38 @@ int SidebarHeader::ShieldButtonWidth() const {
 }
 
 void SidebarHeader::OnCopyLinkPressed() {
-  // As Copy Link in site info: the address, and a toast.
+  // As Copy Link in site info: the address, and a toast, plus brief inline
+  // confirmation in the pill.
   chrome::ExecuteCommand(browser_, IDC_COPY_URL);
+  SetCopyLinkCopied(true);
+}
+
+void SidebarHeader::SetCopyLinkCopied(bool copied) {
+  copy_link_reset_timer_.Stop();
+  if (copied) {
+    copy_link_reset_timer_.Start(
+        FROM_HERE, base::Milliseconds(1500),
+        base::BindOnce(&SidebarHeader::SetCopyLinkCopied,
+                       base::Unretained(this), false));
+  }
+  if (copy_link_copied_ == copied) {
+    return;
+  }
+  copy_link_copied_ = copied;
+  if (copied) {
+    views::SetImageFromVectorIconWithColor(
+        copy_link_, kCheckIcon, kSiteInfoIconSize,
+        views::IconColors(ui::kColorSysPrimary, ui::kColorSysPrimary));
+  } else {
+    views::SetImageFromVectorIconWithColor(
+        copy_link_, vector_icons::kLinkIcon, kSiteInfoIconSize,
+        views::IconColors(kColorOmniboxText, kColorOmniboxText));
+  }
+  const std::u16string tooltip = l10n_util::GetStringUTF16(
+      copied ? IDS_COMPASS_DEV_MODE_BAR_COPIED
+             : IDS_COMPASS_SITE_ACTIONS_COPY_LINK);
+  copy_link_->SetTooltipText(tooltip);
+  copy_link_->GetViewAccessibility().SetName(tooltip);
 }
 
 void SidebarHeader::OnReaderPressed() {

@@ -1,0 +1,94 @@
+# Build a self-contained Linux x64 Compass tarball on GitHub-hosted ubuntu-latest.
+# Note: Chromium builds push standard GitHub-hosted runners near their disk
+# (~75 GB after cleanup) and 6 h job limits; if a run hits those limits, switch
+# `runs-on` to a self-hosted or larger Linux runner.
+name: build-linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      config:
+        description: Build configuration
+        type: choice
+        options: [portable, fast]
+        default: portable
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Free disk space and pick Chromium directory
+        run: |
+          set -euo pipefail
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /usr/local/share/powershell /usr/local/julia* || true
+          sudo docker system prune -af || true
+          sudo apt-get clean
+          df -h
+          root_avail=$(df -Pk / | awk 'NR==2 {print $4}')
+          mnt_avail=$(df -Pk /mnt | awk 'NR==2 {print $4}')
+          if [ "$mnt_avail" -gt "$root_avail" ] && sudo mkdir -p /mnt/compass-chromium && sudo chown "$(id -u):$(id -g)" /mnt/compass-chromium; then
+            echo "COMPASS_CHROMIUM_DIR=/mnt/compass-chromium" >> "$GITHUB_ENV"
+          else
+            echo "COMPASS_CHROMIUM_DIR=$GITHUB_WORKSPACE/compass-chromium" >> "$GITHUB_ENV"
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          path: compass
+
+      - name: Initialize Chromium checkout
+        working-directory: compass
+        run: python3 tools/compass init
+
+      - name: Install Linux build dependencies
+        working-directory: compass
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive "$COMPASS_CHROMIUM_DIR/src/build/install-build-deps.sh" --no-prompt --no-chromeos-fonts --no-arm
+          sudo apt-get install -y --no-install-recommends binutils xz-utils
+          sudo apt-get clean
+          df -h
+
+      - name: Generate GN build files
+        working-directory: compass
+        run: python3 tools/compass gen ${{ inputs.config }} --force
+
+      - name: Build Compass
+        working-directory: compass
+        run: python3 tools/compass build -c ${{ inputs.config }} -j 4 chrome sandbox/linux:chrome_sandbox
+
+      - name: Package Linux x64 tarball
+        working-directory: compass
+        run: |
+          python3 - <<'PY'
+          import os, shutil, sys
+          from pathlib import Path
+          sys.path.insert(0, 'tools')
+          from compass_tool import linux_package, release
+          from compass_tool.layout import detect
+          layout = detect()
+          out_dir = layout.out_dir('${{ inputs.config }}')
+          version = release.new_version()
+          llvm_strip = layout.src / 'third_party' / 'llvm-build' / 'Release+Asserts' / 'bin' / 'llvm-strip'
+          strip = llvm_strip if llvm_strip.is_file() else Path('/usr/bin/strip')
+          tarball = linux_package.make_tarball(
+              layout.root, layout.src, out_dir, version,
+              strip if strip.is_file() else None)
+          dist = Path(os.environ['RUNNER_TEMP']) / 'dist'
+          dist.mkdir(parents=True, exist_ok=True)
+          dest = dist / tarball.name
+          shutil.move(str(tarball), str(dest))
+          print('Packaged:', dest)
+          PY
+
+      - name: Upload Linux x64 tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: compass-linux-x64-${{ inputs.config }}
+          path: ${{ runner.temp }}/dist/Compass-*-linux-x64.tar.xz
+          retention-days: 14

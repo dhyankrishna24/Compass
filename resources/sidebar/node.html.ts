@@ -134,7 +134,8 @@ ${this.isTabTree_() ? html`
       .pinned="${this.pinned}">
   </compass-sidebar-node>
   ${!this.isCollapsed_() ? html`
-    <div class="folder-children tree-children" role="group">
+    <div class="folder-children tree-children" role="group"
+        data-folder-id="${this.node!.id}">
       ${repeat(this.getChildren_().slice(1), (child: Node) => child.id,
                (child: Node) => html`
         <compass-sidebar-node .node="${child}" .activeId="${this.activeId}" .selectedIds="${this.selectedIds}"
@@ -183,7 +184,8 @@ ${this.isFolder_() ? html`
     </button>
   </div>
   ${!this.isCollapsed_() ? html`
-    <div class="folder-children" role="group">
+    <div class="folder-children" role="group"
+        data-folder-id="${this.node!.id}">
       ${repeat(this.getChildren_(), (child: Node) => child.id,
                (child: Node) => html`
         <compass-sidebar-node .node="${child}" .activeId="${this.activeId}" .selectedIds="${this.selectedIds}"

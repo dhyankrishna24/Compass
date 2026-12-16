@@ -71,9 +71,9 @@ const SCROLL_DRAG_GUARD_MS = 350;
 
 // Entries glide to where they moved, and fade in and out
 // (docs/design/sidebar.md, "Motion").
-const FLIP_MS = 220;
-const FADE_MS = 160;
-const EASE_OUT = 'cubic-bezier(0.2, 0, 0, 1)';
+const FLIP_MS = 240;
+const FADE_MS = 180;
+const EASE_OUT = 'cubic-bezier(0.22, 1, 0.36, 1)';
 
 // Switching spaces slides the old space's entries out and the new one's in,
 // while the tint fades (SidebarTint's kFadeDuration). A two-finger swipe
@@ -159,6 +159,13 @@ type WheelAxis = 'x'|'done';
 interface FlipFirst {
   rect: DOMRect;
   element: HTMLElement;
+}
+
+// Where an open folder or tab-tree drawer was before a change.
+interface FolderFirst {
+  rect: DOMRect;
+  element: HTMLElement;
+  headKey: string|null;
 }
 
 // The sidebar: the profile's favorites, as a grid of tiles, and the window's
@@ -291,7 +298,9 @@ export class CompassSidebarAppElement extends CrLitElement {
   // Where the entries were before the change being rendered, by node ID or
   // `data-flip`, while their animation waits for the next frame.
   private flipFirst_: Map<string, FlipFirst>|null = null;
+  private flipFirstFolders_: Map<string, FolderFirst>|null = null;
   private flipAnimations_: Animation[] = [];
+  private sectionsResizeObserver_: ResizeObserver|null = null;
 
   private wheelAxis_: WheelAxis|null = null;
   // When the last wheel event came (performance.now()), so a press that
@@ -453,6 +462,8 @@ export class CompassSidebarAppElement extends CrLitElement {
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.sectionsResizeObserver_?.disconnect();
+    this.sectionsResizeObserver_ = null;
     this.hideHoverCard_();
     this.hideToast_();
     document.removeEventListener('dragover', this.onDocumentDragover_);
@@ -481,6 +492,22 @@ export class CompassSidebarAppElement extends CrLitElement {
   override willUpdate(changed: PropertyValues<this>) {
     super.willUpdate(changed);
     this.pruneSelection_();
+  }
+
+  override firstUpdated(changed: PropertyValues<this>) {
+    super.firstUpdated(changed);
+    const sections = this.shadowRoot.querySelector<HTMLElement>('#sections');
+    if (sections && !this.sectionsResizeObserver_) {
+      this.sectionsResizeObserver_ =
+          new ResizeObserver(() => this.updateSectionsFade_());
+      this.sectionsResizeObserver_.observe(sections);
+    }
+    this.updateSectionsFade_();
+  }
+
+  override updated(changed: PropertyValues<this>) {
+    super.updated(changed);
+    this.updateSectionsFade_();
   }
 
   protected getActiveSpaceName_(): string {
@@ -1478,6 +1505,20 @@ export class CompassSidebarAppElement extends CrLitElement {
 
   protected onSectionsScroll_() {
     this.hideHoverCard_();
+    this.updateSectionsFade_();
+  }
+
+  // Fades the top and bottom edges of the scrolling tab list when overflowing.
+  private updateSectionsFade_() {
+    const sections = this.shadowRoot?.querySelector<HTMLElement>('#sections');
+    if (!sections) {
+      return;
+    }
+    sections.toggleAttribute('fade-top', sections.scrollTop > 2);
+    sections.toggleAttribute(
+        'fade-bottom',
+        sections.scrollTop + sections.clientHeight <
+            sections.scrollHeight - 2);
   }
 
   private showHoverCard_(row: HTMLElement) {
@@ -1670,7 +1711,16 @@ export class CompassSidebarAppElement extends CrLitElement {
     for (const [key, element] of this.getFlipElements_()) {
       first.set(key, {rect: element.getBoundingClientRect(), element});
     }
+    const firstFolders = new Map<string, FolderFirst>();
+    for (const [id, element] of this.getFolderContainers_()) {
+      firstFolders.set(id, {
+        rect: element.getBoundingClientRect(),
+        element,
+        headKey: this.getFolderHeadKey_(element),
+      });
+    }
     this.flipFirst_ = first;
+    this.flipFirstFolders_ = firstFolders;
     // The entries render in microtasks, before the frame.
     requestAnimationFrame(() => this.playFlip_());
   }
@@ -1688,9 +1738,31 @@ export class CompassSidebarAppElement extends CrLitElement {
     return elements;
   }
 
+  private getFolderContainers_(): Map<string, HTMLElement> {
+    const containers = new Map<string, HTMLElement>();
+    for (const element of this.shadowRoot.querySelectorAll<HTMLElement>(
+             '#spacePane .folder-children[data-folder-id]')) {
+      const id = element.dataset['folderId'];
+      if (id) {
+        containers.set(id, element);
+      }
+    }
+    return containers;
+  }
+
+  // The flip key of the folder row or tab-tree head row owning |container|.
+  private getFolderHeadKey_(container: HTMLElement): string|null {
+    const host = container.parentElement;
+    const head = host?.querySelector<HTMLElement>(
+        ':scope > .row, :scope > compass-sidebar-node > .row');
+    return head?.dataset['nodeId'] ?? null;
+  }
+
   private playFlip_() {
     const first = this.flipFirst_;
+    const firstFolders = this.flipFirstFolders_;
     this.flipFirst_ = null;
+    this.flipFirstFolders_ = null;
     if (!first) {
       return;
     }
@@ -1701,13 +1773,66 @@ export class CompassSidebarAppElement extends CrLitElement {
     }
     this.flipAnimations_ = [];
     const last = this.getFlipElements_();
+    const lastFolders = this.getFolderContainers_();
+
+    // Folders and tab trees expanding unroll their children together via
+    // compositor-only clip-path + transform so siblings' FLIP glide never
+    // double-shifts from per-frame layout changes.
+    const expandingFolders: HTMLElement[] = [];
+    if (firstFolders) {
+      for (const [id, folderEl] of lastFolders) {
+        if (firstFolders.has(id)) {
+          continue;
+        }
+        const headKey = this.getFolderHeadKey_(folderEl);
+        if (!headKey || !first.has(headKey)) {
+          continue;
+        }
+        if (folderEl.getBoundingClientRect().height <= 0) {
+          continue;
+        }
+        expandingFolders.push(folderEl);
+        this.flipAnimations_.push(folderEl.animate(
+            [
+              {
+                clipPath: 'inset(0 0 100% 0 round 8px)',
+                opacity: 0,
+                transform: 'translateY(-8px)',
+              },
+              {
+                clipPath: 'inset(0 0 0% 0 round 8px)',
+                opacity: 1,
+                transform: 'none',
+              },
+            ],
+            {duration: FLIP_MS, easing: EASE_OUT}));
+      }
+    }
+
+    // Folders and tab trees collapsing roll shut in place under their header
+    // row instead of leaving individual child ghosts floating over siblings.
+    const collapsingContainers: HTMLElement[] = [];
+    if (firstFolders) {
+      for (const [id, {rect, element, headKey}] of firstFolders) {
+        if (lastFolders.has(id) || rect.height <= 0 || !headKey ||
+            !last.has(headKey)) {
+          continue;
+        }
+        collapsingContainers.push(element);
+        this.collapseFolderGhost_(element, rect);
+      }
+    }
+
     for (const [key, element] of last) {
       const from = first.get(key)?.rect;
       const to = element.getBoundingClientRect();
       if (!from) {
+        if (expandingFolders.some(folder => folder.contains(element))) {
+          continue;
+        }
         this.flipAnimations_.push(element.animate(
             [
-              {opacity: 0, transform: 'translateY(-4px)'},
+              {opacity: 0, transform: 'translateY(-4px) scale(0.98)'},
               {opacity: 1, transform: 'none'},
             ],
             {duration: FADE_MS, easing: EASE_OUT}));
@@ -1740,10 +1865,44 @@ export class CompassSidebarAppElement extends CrLitElement {
           {duration: FLIP_MS, easing: EASE_OUT}));
     }
     for (const [key, {rect, element}] of first) {
-      if (!last.has(key) && rect.width > 0) {
+      if (!last.has(key) && rect.width > 0 &&
+          !collapsingContainers.some(c => c.contains(element))) {
         this.fadeOut_(element, rect);
       }
     }
+  }
+
+  // A copy of a collapsing `.folder-children`, rolling shut where it was.
+  private collapseFolderGhost_(element: HTMLElement, rect: DOMRect) {
+    const origin = this.getBoundingClientRect();
+    const {host, copy} = this.makeGhost_(
+        element, this.shadowRoot.querySelector<HTMLElement>('#ghosts')!);
+    Object.assign(host.style, {
+      display: 'block',
+      height: `${rect.height}px`,
+      left: `${rect.left - origin.left}px`,
+      overflow: 'hidden',
+      padding: '0',
+      position: 'absolute',
+      top: `${rect.top - origin.top}px`,
+      width: `${rect.width}px`,
+    });
+    copy.style.margin = '0';
+    host.animate(
+            [
+              {
+                clipPath: 'inset(0 0 0% 0 round 8px)',
+                opacity: 1,
+                transform: 'none',
+              },
+              {
+                clipPath: 'inset(0 0 100% 0 round 8px)',
+                opacity: 0,
+                transform: 'translateY(-8px)',
+              },
+            ],
+            {duration: FLIP_MS, easing: EASE_OUT})
+        .finished.then(() => host.remove(), () => host.remove());
   }
 
   // A copy of |element|, gone, fades where it was, at |rect|.
@@ -2050,8 +2209,14 @@ export class CompassSidebarAppElement extends CrLitElement {
     const animations = [
       host.animate(
           [
-            {opacity: 1 - progress / 2, transform: `translateX(${shift}px)`},
-            {opacity: 0.5, transform: `translateX(${-direction * width}px)`},
+            {
+              opacity: 1 - progress / 2,
+              transform: `translateX(${shift}px)`,
+            },
+            {
+              opacity: 0.35,
+              transform: `translateX(${-direction * width}px) scale(0.985)`,
+            },
           ],
           options),
       pane.animate([{opacity: 0}, {opacity: 0}], options),
@@ -2216,12 +2381,15 @@ export class CompassSidebarAppElement extends CrLitElement {
       host.animate(
           [
             {opacity: 1, transform: 'none'},
-            {opacity: 0.5, transform: `translateX(${-shift}px)`},
+            {
+              opacity: 0.35,
+              transform: `translateX(${-shift}px) scale(0.985)`,
+            },
           ],
           {...options, fill: 'forwards'}),
       pane.animate(
           [
-            {opacity: 0.5, transform: `translateX(${shift}px)`},
+            {opacity: 0.4, transform: `translateX(${shift}px)`},
             {opacity: 1, transform: 'none'},
           ],
           options),

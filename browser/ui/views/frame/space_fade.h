@@ -36,7 +36,7 @@ namespace compass {
 // step".
 class SpaceFade : public WindowFeatures::Observer {
  public:
-  static constexpr base::TimeDelta kDuration = base::Milliseconds(220);
+  static constexpr base::TimeDelta kDuration = base::Milliseconds(280);
 
   SpaceFade(views::View* browser_view, BrowserWindowInterface* browser);
   SpaceFade(const SpaceFade&) = delete;
